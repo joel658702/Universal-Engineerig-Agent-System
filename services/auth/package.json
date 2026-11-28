@@ -8,7 +8,7 @@
     "node": ">=22.6"
   },
   "scripts": {
-    "test": "node --test --test-isolation=none \"test/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "audit:ci": "npm audit --audit-level=high",
     "migrate:up": "node scripts/migrate.mjs up",

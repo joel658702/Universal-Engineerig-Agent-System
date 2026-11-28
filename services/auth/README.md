@@ -1,6 +1,6 @@
 # services/auth — Servicio de autenticación (TASK-001)
 
-> **Riesgo:** L4 · **Estado:** fase 0 (bootstrap) · **Decisión:** DE-001 (plan aprobado) + DE-002 (dispensa de doble firma)
+> **Riesgo:** L4 · **Estado:** TASK-001…TASK-006 entregadas y verificadas (100 tests) · **Decisión:** DE-001 (plan aprobado) + DE-002 (dispensa de doble firma)
 
 Servicio de autenticación JWT para el módulo de usuarios. Node.js + PostgreSQL.
 
@@ -16,16 +16,16 @@ Servicio de autenticación JWT para el módulo de usuarios. Node.js + PostgreSQL
 | 5 · Rate limiting | **hecho** | 7 tests: límites por IP, usuario y familia, `Retry-After`, reapertura de ventana |
 | 6 · Hardening | **hecho** | 8 tests: tres modos, CORS, cookies, CSRF, CSP, headers |
 | 7 · e2e + rollback drill | **hecho** | `scripts/f7-drill.mjs`: 5/5 contra PostgreSQL real |
-| **Suite completa** | **55/55** contra PostgreSQL 16 · 53/55 + 2 omitidos con `pg-mem` | `node --test --test-isolation=none "test/**/*.test.ts"` |
+| **Suite completa** | **100/100** contra PostgreSQL 16 · **79 pasan + 21 omitidos** sin PostgreSQL (`pg-mem`) | `npm test` (ver abajo) |
 
 ## Cómo se ejecuta
 
 ```bash
-# Dependencias (en este sandbox: caché en el workspace y sin scripts de ciclo de vida)
-npm install --ignore-scripts --cache ../../.npm-cache
+# Dependencias, exactamente las del lock
+npm ci
 
-# Suite completa: 55 tests
-node --test --test-isolation=none "test/**/*.test.ts"
+# Suite completa: 100 tests
+npm test
 
 # Servidor
 node src/main.ts
@@ -34,26 +34,25 @@ node src/main.ts
 Node ≥ 22.6 ejecuta TypeScript nativamente (type stripping): no hace falta `tsc`
 para correr ni testear.
 
-> **Por qué `--ignore-scripts`:** el sandbox bloquea los subprocesos con stdio
-> canalizado (`spawn EPERM`), y los `postinstall` de npm los usan. Los paquetes
-> funcionan igual: `argon2` trae binario precompilado y carga sin problema.
-
-> **Por qué `--test-isolation=none`:** sin el flag, el runner lanza cada archivo en
-> un subproceso y falla con `spawn EPERM`. En una máquina sin esa restricción,
-> `node --test` a secas funciona y da mejor aislamiento.
+> **Por qué `--test-concurrency=1`:** todos los tests comparten una única base y
+> reinician el esquema entre casos; en paralelo se pisarían. Es el mismo comando
+> que ejecuta el CI (`.github/workflows/ci.yml`), de modo que local y CI no
+> pueden divergir.
 
 ## Entorno de ejecución
 
 | Situación | Efecto |
 |---|---|
-| **Con Docker accesible** | `docker compose up -d` levanta PostgreSQL 16 y los 55 tests corren contra el motor real |
-| Docker sin `danger-full-access` | `permission denied` sobre `npipe:////./pipe/dockerDesktopLinuxEngine`: el pipe está fuera del sandbox |
-| PostgreSQL nativo (`postgres.exe` directo) | **No** arranca aquí: `could not bind IPv4 address: Permission denied`, incluso con escalado. La vía válida es el contenedor |
-| `spawn EPERM` en subprocesos canalizados | `npm install` exige `--ignore-scripts`; el runner, `--test-isolation=none` |
+| **Con PostgreSQL 16** (`docker compose up -d` + `TEST_DATABASE_URL`) | corren los **100** tests, incluidos los 21 que exigen el motor real |
+| **Sin `TEST_DATABASE_URL`** | los tests usan `pg-mem`: **79 pasan** y **21 se omiten** con motivo |
+| **`pg-mem`** | acepta `BEGIN`/`COMMIT` pero **ignora `ROLLBACK`**, y tampoco reproduce `FOR UPDATE` ni `ON CONFLICT … DO UPDATE … WHERE`. Eso explica los 21 omitidos: 8 por `FOR UPDATE`/`ROLLBACK`, 5 por `ON CONFLICT`, 3 por anti-replay y 5 por `ROLLBACK` |
 
-Los 55 tests pasan también contra `pg-mem`, con una excepción: los 2 que dependen
-de `ROLLBACK` se omiten con motivo, porque `pg-mem` acepta `BEGIN`/`COMMIT` pero
-**ignora `ROLLBACK`**. Contra PostgreSQL real corren y pasan.
+Motivo de los 21 omitidos, tal como lo reporta el runner: `requiere PostgreSQL
+real: …`. No son fallos, y contra PostgreSQL 16 corren y pasan.
+
+El `docker-compose.yml` publica `5432:5432` en **todas** las interfaces. En una
+máquina expuesta a Internet conviene mapear `127.0.0.1:5432:5432`; el
+`docker-compose.yml` del repo no lo hace todavía.
 
 ## Estructura
 
@@ -146,12 +145,11 @@ Con MFA activo, `POST /auth/login` responde `{ mfa_required: true, mfa_token }` 
 ### Tests y drill contra PostgreSQL real
 
 ```bash
-# Suite completa (55 tests, incluidos los 2 de rollback)
-TEST_DATABASE_URL=postgres://auth:password@127.0.0.1:5432/auth \
-  node --test --test-isolation=none "test/**/*.test.ts"
+# Suite completa (100 tests, incluidos los 21 que exigen el motor real)
+TEST_DATABASE_URL=postgres://auth:password@127.0.0.1:5432/auth npm test
 
 # Drill F7: down/up, migración fallida, concurrencia y BEGIN/ROLLBACK
 DATABASE_URL=postgres://auth:password@127.0.0.1:5432/auth node scripts/f7-drill.mjs
 ```
 
-Con `TEST_DATABASE_URL`, `test/support/fixtures.ts` usa PostgreSQL en vez de `pg-mem` (reinicia el esquema antes de cada test). Sin ella, los dos tests que dependen de `ROLLBACK` se **omiten** con motivo: `pg-mem` acepta `BEGIN`/`COMMIT` pero **ignora `ROLLBACK`**.
+Con `TEST_DATABASE_URL`, `test/support/fixtures.ts` usa PostgreSQL en vez de `pg-mem` (reinicia el esquema antes de cada test). Sin ella, los 21 tests que dependen de `ROLLBACK`, `FOR UPDATE` o `ON CONFLICT … DO UPDATE … WHERE` se **omiten** con motivo: `pg-mem` no los reproduce.
